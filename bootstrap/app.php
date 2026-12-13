@@ -1,0 +1,54 @@
+<?php
+
+use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__.'/../routes/web.php',
+        api: __DIR__.'/../routes/api.php',
+        commands: __DIR__.'/../routes/console.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        //
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->shouldRenderJsonWhen(
+            fn (Request $request) => $request->is('api', 'api/*') || $request->expectsJson()
+        );
+
+        $exceptions->render(function (HttpExceptionInterface $exception, Request $request) {
+            if (! $request->is('api', 'api/*') || $exception->getStatusCode() >= 500) {
+                return null;
+            }
+
+            $status = $exception->getStatusCode();
+            $message = $status === 404 ? 'Record or endpoint not found.' : $exception->getMessage();
+
+            return response()->json(['message' => $message], $status, $exception->getHeaders());
+        });
+
+        $exceptions->render(function (QueryException $exception, Request $request) {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            if ($exception instanceof UniqueConstraintViolationException) {
+                return response()->json(['message' => 'A record with that value already exists.'], 409);
+            }
+
+            [$state, $code, $message] = array_pad($exception->errorInfo ?? [], 3, null);
+            if ($state === '23503' || in_array($code, [1451, 1452], true)
+                || ($code === 19 && str_contains((string) $message, 'FOREIGN KEY constraint failed'))) {
+                return response()->json(['message' => 'This change conflicts with a related record.'], 409);
+            }
+
+            return null;
+        });
+    })->create();
